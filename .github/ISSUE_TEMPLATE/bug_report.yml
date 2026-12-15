@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you ran (e.g. `$codex-walkthrough start …`), what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `bin/walkthrough doctor`
+      render: json
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is the app installed?
+      options: [Release download (.deb / AppImage / dmg / exe), Checkout + bin/walkthrough setup, Other]
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: Ubuntu 24.04, macOS 15, Windows 11…
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: studio.log (if the window misbehaved)
+      description: The end of `.walkthrough/<session>/studio.log`. Remove anything private first.
+      render: text

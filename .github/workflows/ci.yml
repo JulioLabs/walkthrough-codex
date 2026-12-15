@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Install the window app (Electron)
+        run: npm ci --prefix studio
+      - name: Syntax check
+        run: |
+          for f in bin/walkthrough studio/main.js studio/preload.js studio/lib/*.js studio/ui/*.js demo/scripts/play.js; do
+            node --check "$f"
+          done
+      - name: Smoke test (real window in Xvfb)
+        run: test/smoke.sh
+        env:
+          WALKTHROUGH_DISABLE_GPU: '1'   # runners have no GPU

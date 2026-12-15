@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self'; script-src 'self'">
+<title>Walkthrough</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- Left: the site under review -->
+  <section id="left">
+    <div class="browserbar">
+      <button class="icon" id="b-back" title="Back (browser)">‹</button>
+      <button class="icon" id="b-fwd" title="Forward (browser)">›</button>
+      <button class="icon" id="b-reload" title="Reload">⟳</button>
+      <form id="addr-form"><input id="addr" spellcheck="false" autocomplete="off"><span id="loading" hidden></span></form>
+      <div class="seg" id="vp">
+        <button data-vp="desktop" class="on" title="Desktop: fills the pane">Desktop</button>
+        <button data-vp="tablet" title="Tablet 820×1180">Tablet</button>
+        <button data-vp="mobile" title="Mobile 390×844">Mobile</button>
+      </div>
+    </div>
+    <div id="site-area"><div id="site-empty">Loading…</div></div>
+  </section>
+
+  <div id="divider" title="Drag to resize"></div>
+
+  <!-- Right: the review conversation -->
+  <aside id="right">
+    <header class="panel-head">
+      <div class="brand"><span class="logo">◧</span> Walkthrough <span id="target" class="muted"></span></div>
+      <button id="finish" class="btn ghost" title="End the review: Codex writes the summary and the window closes">Finish</button>
+    </header>
+
+    <nav class="stepper">
+      <button class="icon" id="s-back" title="Previous screen">‹</button>
+      <button id="s-title" class="s-title" title="Show the screen plan"><span id="s-count">No plan yet</span><span id="s-name"></span></button>
+      <button class="icon" id="s-next" title="Next screen">›</button>
+    </nav>
+    <div class="progress"><div id="progress-bar"></div></div>
+
+    <div class="tabs">
+      <button data-tab="chat" class="on">Chat</button>
+      <button data-tab="backlog">Backlog <span id="b-count" class="count">0</span></button>
+      <button data-tab="plan">Plan</button>
+    </div>
+
+    <div id="tab-chat" class="tab on"><div id="chat"></div></div>
+    <div id="tab-backlog" class="tab"><div id="backlog"></div></div>
+    <div id="tab-plan" class="tab"><ol id="plan"></ol></div>
+
+    <div id="composer">
+      <button id="jump" hidden>↓ Latest</button>
+      <div id="stalled" class="banner" hidden>
+        Codex has been quiet for a while. Check your terminal: Codex may be asking for permission.
+      </div>
+      <div id="status"><span class="dot"></span><span id="status-text">Waiting for Codex to connect…</span></div>
+      <div id="pin-chip" hidden>
+        <img id="pin-img" alt="">
+        <div class="pin-meta"><div class="pin-label">Pinned element</div><code id="pin-sel"></code></div>
+        <button class="icon" id="pin-x" title="Remove pin">×</button>
+      </div>
+      <textarea id="input" rows="2" placeholder="What would you change on this screen?"></textarea>
+      <div class="composer-row">
+        <button id="pin" class="btn ghost" title="Click an element on the page to attach it to your comment">📌 Pin element</button>
+        <span class="hint">Enter to send · Shift+Enter for a new line</span>
+        <button id="send" class="btn primary">Send</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Shown when the app is opened directly, not from Codex -->
+<div id="welcome" class="overlay" hidden>
+  <div class="card">
+    <div class="logo big">◧</div>
+    <h1>Walkthrough</h1>
+    <p>Review a website or app one screen at a time, with Codex beside it.</p>
+    <p>This window is driven by your own <b>Codex</b> session and uses its sign-in. Open a terminal in your project and run:</p>
+    <div class="cmd"><code id="welcome-cmd">codex</code><button class="btn ghost" data-copy="codex">Copy</button></div>
+    <p class="muted">then, inside Codex:</p>
+    <div class="cmd"><code>$codex-walkthrough start https://your-site.com</code><button class="btn ghost" data-copy="$codex-walkthrough start https://your-site.com">Copy</button></div>
+    <p class="muted small">Or describe it: <code>$codex-walkthrough start run the app locally and go through settings step by step</code></p>
+    <button id="welcome-quit" class="btn">Close</button>
+  </div>
+</div>
+
+<div id="closing" class="overlay" hidden>
+  <div class="card">
+    <div class="logo big">✓</div>
+    <h1>Review saved</h1>
+    <p class="muted" id="closing-dir"></p>
+    <p>Back to your terminal…</p>
+  </div>
+</div>
+
+<script src="md.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

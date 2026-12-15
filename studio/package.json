@@ -1,0 +1,85 @@
+{
+  "name": "codex-walkthrough-studio",
+  "version": "0.1.0",
+  "description": "Split-screen walkthrough window for the Walkthrough Codex skill: anything that opens in a browser on the left, your Codex session's chat on the right.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Codex Walkthrough",
+  "author": {
+    "name": "PresenceWave team (Julio Labs)",
+    "url": "https://presencewave.com"
+  },
+  "homepage": "https://github.com/JulioLabs/walkthrough-codex",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JulioLabs/walkthrough-codex.git"
+  },
+  "build": {
+    "appId": "com.presencewave.walkthrough.codex",
+    "productName": "Codex Walkthrough",
+    "executableName": "codex-walkthrough-studio",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**",
+      "ui/**",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "maintainer": "PresenceWave team (Julio Labs) <https://presencewave.com>",
+      "synopsis": "Split-screen walkthroughs with Codex",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnss3",
+        "libxss1",
+        "libasound2t64 | libasound2"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "artifactName": "Codex-Walkthrough-${version}-${os}-${arch}.${ext}",
+    "publish": null
+  },
+  "desktopName": "codex-walkthrough-studio.desktop"
+}

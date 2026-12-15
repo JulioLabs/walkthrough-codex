@@ -1,0 +1,543 @@
+#!/usr/bin/env node
+// walkthrough: the command-line side of Walkthrough.
+//
+// Codex runs these from its Bash tool to drive the review window:
+//   open, wait, say, plan, current, screenshot, feedback, close, ...
+// Run `walkthrough help` for the full list.
+
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+
+const STUDIO = path.resolve(__dirname, '..', 'studio');
+const RELEASES = 'https://github.com/JulioLabs/walkthrough-codex/releases/latest';
+const BOOL = new Set(['wait', 'full', 'all', 'no-navigate', 'help']); // flags that take no value
+
+const HELP = `walkthrough — drive the Walkthrough window from Codex
+
+Setup
+  setup                  Install the window app into this checkout (npm, ~100 MB).
+  doctor                 Show which app will be used, sandbox state and optional tools.
+
+Session
+  open --url URL [--session DIR] [--brief TEXT] [--viewport desktop|tablet|mobile|WxH]
+                         Open the window (or resume DIR). Returns when it is ready.
+  hello                  Session info: target, brief, progress, current screen.
+  wait [--timeout SEC]   Block until the user acts (message, next/back, pin, finish).
+                         Returns {events:[...]} or {idle:true} after the timeout (default 540).
+  say [--wait] [TEXT | -]
+                         Show a message in the chat panel (Markdown). Use - or a
+                         heredoc to read stdin. --wait: then wait for the user
+                         (same output as \`wait\`).
+  activity TEXT          Short status line ("Taking a screenshot…").
+  set --focus F --scope S --brief B --changes C
+  close [--message TEXT] Mark the session finished and close the window.
+
+Screens
+  show [N] [--full] [--no-navigate]
+                         Make screen N current (default: the current one), go to
+                         its url if needed, screenshot it and collect console
+                         errors. Returns {screen, screenshot, console, site}.
+
+Plan
+  plan FILE|-            Set the screen plan: JSON array of {name, url, steps?}.
+  current N [--no-navigate]
+                         Make screen N current (navigates to its url).
+  add-screen --name NAME [--url URL] [--after N]
+  update-screen N [--status pending|visited|skipped] [--name ..] [--url ..]
+
+Browser
+  goto URL|/path   back   forward   reload   info
+  screenshot [--full] [--label L] [--path P]
+                         Saves into the session (or P) and prints the path.
+  click SELECTOR | click --text TEXT
+  fill (SELECTOR | --text LABEL) VALUE
+  press KEY              Enter, Tab, Escape, ArrowDown, a, ...
+  scroll up|down|top|bottom
+  links [--all]          Links on the page (same origin unless --all).
+  text [--max N]         Visible text of the page.
+  console                JS errors/warnings since the last navigation.
+  eval JS
+  viewport desktop|tablet|mobile|WxH
+
+Documents
+  render FILE|FOLDER [--out DIR] [--dpi N]
+                         Split a PDF, presentation (.pptx .key .odp), document
+                         (.docx .odt) or a folder of images into one PNG per
+                         page/slide. Prints file:// urls to use as stops.
+
+Feedback
+  feedback add --text T [--priority P1|P2|P3] [--type bug|ux|visual|copy|a11y|perf|feature|question]
+               [--notes N] [--size S|M|L] [--screen N|global] [--pin-json JSON] [--screenshot PATH]
+  feedback update ID [--priority ..] [--type ..] [--text ..] [--notes ..] [--size ..] [--status ..]
+  feedback rm ID
+  feedback list
+  state                  Full session state (JSON).
+
+Exit code is 0 on success. Output is JSON.`;
+
+main().catch((e) => fail(e.message || String(e)));
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv.shift();
+  const { pos, opt } = parse(argv);
+
+  switch (cmd) {
+    case undefined:
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log(HELP);
+      return;
+    case 'open':
+      return open(opt);
+    case 'setup':
+      return setup();
+    case 'doctor':
+      return doctor();
+    case 'render':
+      return render(pos[0], opt);
+    case 'wait':
+      return out(await rpc('wait', { timeout: num(opt.timeout) }, (num(opt.timeout) || 540) + 30));
+    case 'say': {
+      const text = pos.length && pos[0] !== '-' ? pos.join(' ') : await stdin();
+      const shown = await rpc('say', { text });
+      if (!opt.wait) return out(shown);
+      // say + wait in one call: show the message, then block for the user.
+      return out(await rpc('wait', { timeout: num(opt.timeout) }, (num(opt.timeout) || 540) + 30));
+    }
+    case 'show':
+      return out(await rpc('show', { n: num(pos[0]), full: !!opt.full, navigate: !opt['no-navigate'] }, 90));
+    case 'activity':
+      return out(await rpc('activity', { text: pos.join(' ') }));
+    case 'set':
+      return out(await rpc('set', pick(opt, ['focus', 'scope', 'brief', 'target', 'changes'])));
+    case 'close':
+      return out(await rpc('close', { message: opt.message }));
+    case 'hello':
+    case 'info':
+    case 'back':
+    case 'forward':
+    case 'reload':
+    case 'console':
+    case 'state':
+      return out(await rpc(cmd, {}));
+    case 'plan': {
+      const src = pos[0] && pos[0] !== '-' ? fs.readFileSync(pos[0], 'utf8') : await stdin();
+      let screens = JSON.parse(src);
+      if (screens.screens) screens = screens.screens;
+      return out(await rpc('plan', { screens }));
+    }
+    case 'current':
+      return out(await rpc('current', { n: num(pos[0]), navigate: !opt['no-navigate'] }));
+    case 'add-screen':
+      return out(await rpc('add_screen', { name: opt.name || pos.join(' '), url: opt.url, after: num(opt.after), steps: opt.steps ? [].concat(opt.steps) : undefined }));
+    case 'update-screen':
+      return out(await rpc('update_screen', { n: num(pos[0]), ...pick(opt, ['status', 'name', 'url']) }));
+    case 'goto':
+      return out(await rpc('goto', { url: pos[0] }));
+    case 'screenshot':
+      return out(await rpc('screenshot', { full: !!opt.full, label: opt.label, path: opt.path ? path.resolve(opt.path) : undefined, screen: num(opt.screen) }));
+    case 'click':
+      return out(await rpc('click', opt.text ? { text: opt.text } : { selector: pos[0] }));
+    case 'fill':
+      return out(await rpc('fill', opt.text ? { text: opt.text, value: pos[0] } : { selector: pos[0], value: pos[1] }));
+    case 'press':
+      return out(await rpc('press', { key: pos[0] }));
+    case 'scroll':
+      return out(await rpc('scroll', { direction: pos[0] || 'down' }));
+    case 'links':
+      return out(await rpc('links', { all: !!opt.all }));
+    case 'text':
+      return out(await rpc('text', { max: num(opt.max) }));
+    case 'eval':
+      return out(await rpc('eval', { js: pos.join(' ') }));
+    case 'viewport':
+      return out(await rpc('viewport', { size: pos[0] }));
+    case 'feedback':
+      return feedback(pos, opt);
+    case 'debug-ui': // development only; needs WALKTHROUGH_DEBUG=1 when the window was opened
+      return out(await rpc('debug_ui', { js: opt.js, shot: opt.shot ? path.resolve(opt.shot) : undefined }));
+    default:
+      fail(`unknown command "${cmd}". Run: walkthrough help`);
+  }
+}
+
+async function feedback(pos, opt) {
+  const sub = pos.shift();
+  const fields = pick(opt, ['text', 'priority', 'type', 'notes', 'size', 'status', 'screen']);
+  if (opt['pin-json']) fields.pin = JSON.parse(opt['pin-json']);
+  if (opt.screenshot) fields.screenshot = path.resolve(opt.screenshot);
+  if (sub === 'add') {
+    if (!fields.text) fields.text = pos.join(' ');
+    return out(await rpc('feedback_add', fields));
+  }
+  if (sub === 'update') return out(await rpc('feedback_update', { id: pos[0], ...fields }));
+  if (sub === 'rm' || sub === 'remove') return out(await rpc('feedback_remove', { id: pos[0] }));
+  if (sub === 'list') return out(await rpc('feedback_list', {}));
+  fail('feedback add|update|rm|list');
+}
+
+// ------------------------------------------------------------------ open
+
+async function open(opt) {
+  const project = process.cwd();
+  const root = path.join(project, '.walkthrough');
+  const activeFile = path.join(root, 'active.json');
+
+  // Already open? Reuse it.
+  const existing = readActive(activeFile);
+  if (existing) {
+    try {
+      const r = await rpc('hello', {}, 5, existing);
+      return out({ ...r, reused: true, note: 'A review window is already open; reusing it.' });
+    } catch {
+      try { fs.unlinkSync(activeFile); } catch {}
+    }
+  }
+
+  const appInfo = findApp();
+  let dir = opt.session;
+  if (!dir) {
+    const host = (() => { try { return new URL(opt.url).host; } catch { return opt.url || 'review'; } })();
+    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+    dir = path.join(root, `${stamp}-${String(host).replace(/[^a-z0-9.]+/gi, '-').slice(0, 40)}`);
+  }
+  dir = path.resolve(dir);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const id = crypto.randomBytes(6).toString('hex');
+  const socket = process.platform === 'win32' ? `\\\\.\\pipe\\walkthrough-${id}` : path.join(os.tmpdir(), `walkthrough-${id}.sock`);
+  const token = crypto.randomBytes(24).toString('hex');
+
+  const eargs = [...appInfo.args, '--session', dir, '--socket', socket, '--project', project, '--active', activeFile];
+  if (opt.url) eargs.push('--url', String(opt.url));
+  if (opt.brief) eargs.push('--brief', String(opt.brief));
+  if (opt.viewport) eargs.push('--viewport', String(opt.viewport));
+  const warnings = [];
+  if (needsNoSandbox(appInfo.exe)) {
+    eargs.unshift('--no-sandbox');
+    warnings.push(sandboxWarning(appInfo));
+  }
+
+  fs.mkdirSync(root, { recursive: true });
+  const logFile = path.join(dir, 'studio.log');
+  const log = fs.openSync(logFile, 'a');
+  const child = spawn(appInfo.exe, eargs, {
+    detached: true,
+    stdio: ['ignore', log, log],
+    env: {
+      ...process.env,
+      WALKTHROUGH_TOKEN: token,
+      ELECTRON_ENABLE_LOGGING: '',
+      // Ubuntu 22.04+ ships without libfuse2; AppImages can extract and run instead.
+      ...(/\.AppImage$/i.test(appInfo.exe) ? { APPIMAGE_EXTRACT_AND_RUN: '1' } : {}),
+    },
+  });
+  child.unref();
+
+  const active = { socket, token, pid: child.pid, session: dir, started: new Date().toISOString() };
+  fs.writeFileSync(activeFile, JSON.stringify(active, null, 2), { mode: 0o600 });
+
+  // Wait for the bridge to come up.
+  const t0 = Date.now();
+  let last;
+  while (Date.now() - t0 < 30000) {
+    await sleep(300);
+    try {
+      const r = await rpc('hello', {}, 5, active);
+      // Remember which code this review looked at, so a later review can
+      // cover only what changed since ("review what changed since last time").
+      const git = gitState(project);
+      if (git && !opt.session) await rpc('set', { git }, 5, active).catch(() => {});
+      return out({ ...r, git: git || undefined, pid: child.pid, warnings: warnings.length ? warnings : undefined });
+    } catch (e) {
+      last = e;
+      try { process.kill(child.pid, 0); } catch { break; }
+    }
+  }
+  let tail = '';
+  try { tail = fs.readFileSync(logFile, 'utf8').split('\n').slice(-15).join('\n'); } catch {}
+  try { fs.unlinkSync(activeFile); } catch {}
+  fail('the review window did not start: ' + (last ? last.message : 'unknown') + (tail ? '\n--- studio.log ---\n' + tail : ''));
+}
+
+function gitState(dir) {
+  const { execFileSync } = require('child_process');
+  const g = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    return { commit: g('rev-parse', 'HEAD'), branch: g('branch', '--show-current') || null, dirty: g('status', '--porcelain').length > 0 };
+  } catch {
+    return null; // not a git repo (e.g. reviewing a deployed site)
+  }
+}
+
+// Where is the Walkthrough window app? In order:
+//   1. $WALKTHROUGH_APP (path to an installed app's executable)
+//   2. a developer checkout: studio/node_modules/electron (after `walkthrough setup`)
+//   3. an installed release (.deb, AppImage, .dmg, Windows installer)
+function findApp({ quiet = false } = {}) {
+  const env = process.env.WALKTHROUGH_APP;
+  if (env) {
+    if (fs.existsSync(env)) return { exe: env, args: [], mode: 'env' };
+    if (!quiet) fail(`WALKTHROUGH_APP points to "${env}", which does not exist`, 3);
+  }
+  try {
+    const p = require(path.join(STUDIO, 'node_modules', 'electron'));
+    if (typeof p === 'string' && fs.existsSync(p)) return { exe: p, args: [STUDIO], mode: 'dev' };
+  } catch {}
+  for (const exe of installedCandidates()) if (fs.existsSync(exe)) return { exe, args: [], mode: 'installed' };
+  if (quiet) return null;
+  fail(
+    'The Walkthrough window app is not installed. Either:\n' +
+      `  • download it from ${RELEASES} (AppImage/.deb, .dmg or .exe), or\n` +
+      `  • run: ${path.join(__dirname, 'walkthrough')} setup   (installs Electron into ${STUDIO}, ~100 MB)`,
+    3
+  );
+}
+
+function installedCandidates() {
+  const home = os.homedir();
+  const glob = (dir, re) => {
+    try {
+      return fs.readdirSync(dir).filter((f) => re.test(f)).sort().reverse().map((f) => path.join(dir, f));
+    } catch {
+      return [];
+    }
+  };
+  if (process.platform === 'darwin')
+    return ['/Applications/Codex Walkthrough.app/Contents/MacOS/Codex Walkthrough', path.join(home, 'Applications/Codex Walkthrough.app/Contents/MacOS/Codex Walkthrough')];
+  if (process.platform === 'win32') {
+    const la = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    return [path.join(la, 'Programs', 'codex-walkthrough-studio', 'Codex Walkthrough.exe'), path.join(la, 'Programs', 'Codex Walkthrough', 'Codex Walkthrough.exe')];
+  }
+  const appImage = /^Codex-Walkthrough.*\.AppImage$/i;
+  return [
+    '/opt/Codex Walkthrough/codex-walkthrough-studio',
+    '/usr/bin/codex-walkthrough-studio',
+    ...glob(path.join(home, 'Applications'), appImage),
+    ...glob(path.join(home, '.local', 'bin'), appImage),
+    ...glob(path.join(home, 'Downloads'), appImage),
+  ];
+}
+
+function sandboxWarning(appInfo) {
+  const sb = path.join(path.dirname(fs.realpathSync(appInfo.exe)), 'chrome-sandbox');
+  if (appInfo.mode === 'dev')
+    return (
+      'Chromium sandbox unavailable (Ubuntu 24.04+ restricts it for Electron run from a checkout), so the window runs with --no-sandbox. ' +
+      `To enable it: sudo chown root:root "${sb}" && sudo chmod 4755 "${sb}" — or install the .deb release, which sets this up.`
+    );
+  return 'Chromium sandbox unavailable on this system, so the window runs with --no-sandbox. The .deb release configures the sandbox; AppImages cannot.';
+}
+
+function needsNoSandbox(exe) {
+  if (process.platform !== 'linux') return false;
+  if (process.env.WALKTHROUGH_NO_SANDBOX === '1') return true;
+  try {
+    const st = fs.statSync(path.join(path.dirname(fs.realpathSync(exe)), 'chrome-sandbox'));
+    if (st.uid === 0 && st.mode & 0o4000) return false; // setuid helper configured
+  } catch {}
+  try {
+    return fs.readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ setup / doctor
+
+function setup() {
+  const { spawnSync } = require('child_process');
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  console.error(`Installing the Walkthrough window (Electron, ~100 MB) into ${STUDIO} …`);
+  const r = spawnSync(npm, ['install', '--prefix', STUDIO, '--no-audit', '--no-fund', '--omit=optional'], { stdio: ['ignore', 2, 2] });
+  if (r.status !== 0) fail('npm install failed (exit ' + r.status + ')');
+  const app = findApp({ quiet: true });
+  out({ installed: !!app, app: app ? app.exe : null, mode: app ? app.mode : null });
+}
+
+function doctor() {
+  const { spawnSync } = require('child_process');
+  const has = (cmd, args = ['--version']) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return r.status === 0 || (r.stdout || r.stderr || '').length > 0 ? true : false;
+  };
+  const app = findApp({ quiet: true });
+  out({
+    node: process.version,
+    platform: process.platform + '-' + process.arch,
+    app: app ? { path: app.exe, mode: app.mode, sandbox: needsNoSandbox(app.exe) ? 'off (--no-sandbox)' : 'on' } : null,
+    install_hint: app ? undefined : `Download from ${RELEASES} or run: walkthrough setup`,
+    tools: {
+      pdftoppm: has('pdftoppm', ['-v']),
+      libreoffice: has('libreoffice') || has('soffice'),
+      git: has('git'),
+    },
+    active: findActive() ? 'a window is open in this project' : 'no window open here',
+  });
+}
+
+// ------------------------------------------------------------------ render
+
+// Turn a document into one image per page/slide so each can be a stop:
+//   .pdf                                      -> pdftoppm
+//   .pptx .ppt .key .odp .docx .doc .odt .rtf -> LibreOffice -> PDF -> pdftoppm
+//   .xlsx .xls .ods                           -> LibreOffice -> PDF (one page per printed page)
+//   a folder of images                        -> listed in name order
+function render(src, opt) {
+  const { spawnSync } = require('child_process');
+  if (!src) fail('usage: walkthrough render FILE|FOLDER [--out DIR] [--dpi 110]');
+  src = path.resolve(src);
+  if (!fs.existsSync(src)) fail('not found: ' + src);
+  const active = findActive();
+  const base = opt.out
+    ? path.resolve(opt.out)
+    : path.join(active ? active.session : path.join(process.cwd(), '.walkthrough'), 'pages', path.basename(src).replace(/[^a-z0-9.]+/gi, '-'));
+  fs.mkdirSync(base, { recursive: true });
+  const images = /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i;
+
+  if (fs.statSync(src).isDirectory()) {
+    const files = fs.readdirSync(src).filter((f) => images.test(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return out(pages(files.map((f) => path.join(src, f)), src));
+  }
+  if (images.test(src)) return out(pages([src], src));
+
+  let pdf = src;
+  if (!/\.pdf$/i.test(src)) {
+    const lo = ['libreoffice', 'soffice'].find((c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0);
+    if (!lo) fail('LibreOffice is needed to convert ' + path.extname(src) + ' files (install it, or export the file to PDF first).', 4);
+    const r = spawnSync(lo, ['--headless', '--convert-to', 'pdf', '--outdir', base, src], { encoding: 'utf8' });
+    pdf = path.join(base, path.basename(src).replace(/\.[^.]+$/, '') + '.pdf');
+    if (r.status !== 0 || !fs.existsSync(pdf)) fail('LibreOffice conversion failed: ' + ((r.stderr || r.stdout || '').trim().split('\n').pop() || 'unknown error'));
+  }
+  if (spawnSync('pdftoppm', ['-v'], { stdio: 'ignore' }).error) fail('pdftoppm (poppler-utils) is needed to split PDFs into pages.', 4);
+  const dpi = String(num(opt.dpi) || 110);
+  const r = spawnSync('pdftoppm', ['-png', '-r', dpi, pdf, path.join(base, 'page')], { encoding: 'utf8' });
+  if (r.status !== 0) fail('pdftoppm failed: ' + (r.stderr || '').trim());
+  const files = fs.readdirSync(base).filter((f) => /^page-\d+\.png$/.test(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  out({ ...pages(files.map((f) => path.join(base, f)), src), pdf });
+}
+
+function pages(files, source) {
+  const { pathToFileURL } = require('url');
+  return {
+    source,
+    count: files.length,
+    pages: files.map((f, i) => ({ n: i + 1, file: f, url: pathToFileURL(f).href })),
+    plan_hint: 'Use these urls as stops: walkthrough plan - with [{"name":"Slide 1","url":"file://..."}, ...]',
+  };
+}
+
+// ------------------------------------------------------------------ rpc
+
+function findActive() {
+  if (process.env.WALKTHROUGH_ACTIVE) return readActive(process.env.WALKTHROUGH_ACTIVE);
+  for (let d = process.cwd(); ; d = path.dirname(d)) {
+    const a = readActive(path.join(d, '.walkthrough', 'active.json'));
+    if (a) return a;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+function readActive(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function rpc(cmd, args, timeoutSec = 120, active = findActive()) {
+  if (!active) fail('no review window is open here. Start one with: walkthrough open --url URL', 2);
+  const body = JSON.stringify({ cmd, args: clean(args) });
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        socketPath: active.socket,
+        path: '/',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'x-walkthrough-token': active.token },
+        timeout: timeoutSec * 1000,
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => {
+          try {
+            const r = JSON.parse(data);
+            if (r.ok === false) return reject(new Error(r.error || 'failed'));
+            delete r.ok;
+            resolve(r);
+          } catch {
+            reject(new Error('bad response: ' + data.slice(0, 200)));
+          }
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('timed out')));
+    req.on('error', (e) => reject(new Error(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'the review window is not running (closed?)' : e.message)));
+    req.end(body);
+  });
+}
+
+// ------------------------------------------------------------------ utils
+
+function parse(argv) {
+  const pos = [], opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 0) opt[a.slice(2, eq)] = a.slice(eq + 1);
+      else if (!BOOL.has(a.slice(2)) && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) opt[a.slice(2)] = argv[++i];
+      else opt[a.slice(2)] = true;
+    } else pos.push(a);
+  }
+  return { pos, opt };
+}
+
+function pick(o, keys) {
+  const r = {};
+  for (const k of keys) if (o[k] !== undefined) r[k] = o[k];
+  return r;
+}
+
+function clean(o) {
+  const r = {};
+  for (const [k, v] of Object.entries(o || {})) if (v !== undefined && !(typeof v === 'number' && isNaN(v))) r[k] = v;
+  return r;
+}
+
+function num(v) {
+  return v === undefined || v === true ? undefined : Number(v);
+}
+
+function stdin() {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve('');
+    let d = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => (d += c));
+    process.stdin.on('end', () => resolve(d));
+  });
+}
+
+function out(obj) {
+  console.log(JSON.stringify(obj, null, 1));
+}
+
+function fail(msg, code = 1) {
+  console.log(JSON.stringify({ ok: false, error: msg }, null, 1));
+  process.exit(code);
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}

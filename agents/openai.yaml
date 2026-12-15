@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codex Walkthrough"
+  short_description: "Interactive visual reviews without code changes"
+  default_prompt: "Use $codex-walkthrough to review this app screen by screen."
+policy:
+  allow_implicit_invocation: true
